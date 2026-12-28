@@ -2,6 +2,7 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import time
 
 st.set_page_config(page_title="NIFTY AI PRO", layout="wide")
@@ -70,12 +71,18 @@ try:
     else:
         st.warning("WAIT - Confirmation abhi nahi mila")
 
-    fig = go.Figure(data=[go.Candlestick(x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="Candle")])
-    fig.add_trace(go.Scatter(x=df.index, y=ema9, name="EMA 9"))
-    fig.add_trace(go.Scatter(x=df.index, y=ema21, name="EMA 21"))
-    fig.add_trace(go.Scatter(x=df.index, y=vwap, name="VWAP"))
-    fig.update_layout(height=450, xaxis_rangeslider_visible=False)
-    st.plotly_chart(fig, use_container_width=True)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.8, 0.2], vertical_spacing=0.03)
+    fig.add_trace(go.Candlestick(x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="Candle", increasing_line_color="#00c853", increasing_fillcolor="#00c853", decreasing_line_color="#ff1744", decreasing_fillcolor="#ff1744"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=ema9, name="EMA 9", line=dict(color="#29b6f6", width=1.5)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=ema21, name="EMA 21", line=dict(color="#ff9100", width=1.5)), row=1, col=1)
+    fig.add_trace(go.Scatter(x=df.index, y=vwap, name="VWAP", line=dict(color="#ab47bc", width=1.5, dash="dot")), row=1, col=1)
+    colors = ["#00c853" if c >= o else "#ff1744" for c, o in zip(df["Close"], df["Open"])]
+    fig.add_trace(go.Bar(x=df.index, y=df["Volume"], name="Volume", marker_color=colors), row=2, col=1)
+    fig.add_hline(y=price, line_dash="dash", line_color="white", row=1, col=1)
+    fig.update_layout(height=520, template="plotly_dark", paper_bgcolor="#131722", plot_bgcolor="#131722", xaxis_rangeslider_visible=False, dragmode=False, margin=dict(l=5, r=5, t=30, b=5), legend=dict(orientation="h", y=1.08), hovermode="x unified")
+    fig.update_xaxes(fixedrange=True, showgrid=True, gridcolor="#2a2e39")
+    fig.update_yaxes(fixedrange=True, showgrid=True, gridcolor="#2a2e39", side="right")
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False, "staticPlot": False})
 
 except Exception as e:
     st.error("Data abhi nahi aa raha. Refresh dabao.")
