@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import streamlit.components.v1 as components
 import time, requests
+import xml.etree.ElementTree as ET
 from sahiapi import SahiAPI
 import yfinance as yf
 import plotly.graph_objects as go
@@ -87,8 +88,53 @@ def fii_dii():
     except Exception:
         return []
 
+@st.cache_data(ttl=60)
+def world_news_score():
+    positive = ["rally", "surge", "gain", "gains", "jump", "soar", "record high", "bullish", "rate cut", "ceasefire", "peace deal", "trade deal", "strong growth", "recovery", "boost", "all-time high", "inflation cools", "inflation falls"]
+    negative = ["crash", "plunge", "selloff", "sell-off", "bearish", "rate hike", "war", "attack", "missile", "recession", "slump", "tumble", "crisis", "tariff", "sanction", "inflation rises", "inflation surges", "bank collapse", "default"]
+    big_negative = ["war", "attack", "missile", "crash", "bank collapse", "tariff"]
+    big_positive = ["ceasefire", "peace deal", "trade deal", "rate cut"]
+    queries = [
+        "NIFTY SENSEX stock market India",
+        "US stock market Dow 【entity-Nasdaq¦canonical_name=Nasdaq】 Fed",
+        "Europe stock market FTSE 【entity-DAX¦canonical_name=DAX】",
+        "Asia market 【entity-Nikkei¦canonical_name=Nikkei】 Hang Seng China",
+        "crude oil gold dollar rupee",
+        "war tariff 【entity-Trump¦canonical_name=Trump】 China trade",
+        "RBI inflation India economy",
+    ]
+    total = 0
+    seen = set()
+    for q in queries:
+        try:
+            url = "https://news.google.com/rss/search?q=" + requests.utils.quote(q) + "&hl=en-IN&gl=IN&ceid=IN:en"
+            res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+            root = ET.fromstring(res.content)
+            for item in root.findall(".//item")[:6]:
+                title = (item.findtext("title") or "").strip()
+                if not title or title in seen:
+                    continue
+                seen.add(title)
+                low = title.lower()
+                total += sum(1 for w in positive if w in low)
+                total -= sum(1 for w in negative if w in low)
+                total -= 2 * sum(1 for w in big_negative if w in low)
+                total += 2 * sum(1 for w in big_positive if w in low)
+        except Exception:
+            pass
+    if total >= 6:
+        return 2
+    if total >= 3:
+        return 1
+    if total <= -6:
+        return -2
+    if total <= -3:
+        return -1
+    return 0
+
 world = world_market()
 world_score = sum((-1 if v > 0.2 else 1 if v < -0.2 else 0) if k in ["Vix", "Dollar", "Crude"] else (1 if v > 0.1 else -1 if v < -0.1 else 0) for k, v in world.items())
+news_score = world_news_score()
 
 try:
     api = connect()
@@ -110,7 +156,10 @@ try:
     loss = -delta.clip(upper=0).ewm(alpha=1/14, adjust=False).mean()
     rsi = 100 - (100 / (1 + gain / loss))
     typical = (df["High"] + df["Low"] + df["Close"]) / 3
-    vwap = (typical * df["Volume"]).cumsum() / df["Volume"].cumsum() if df["Volume"].sum() > 0 else typical.expanding().mean()
+    vol = df["Volume"].astype(float)
+    if len(vol) > 20 and vol.is_monotonic_increasing:
+        vol = vol.diff().fillna(vol.iloc[0]).clip(lower=0)
+    vwap = (typical * vol).cumsum() / vol.cumsum() if vol.sum() > 0 else typical.expanding().mean()
     df["VWAP"] = vwap
     tr = pd.concat([df["High"]-df["Low"], (df["High"]-close.shift()).abs(), (df["Low"]-close.shift()).abs()], axis=1).max(axis=1)
     atr = float(tr.rolling(14).mean().iloc[-1])
@@ -142,7 +191,7 @@ try:
     pe = atm_row.get("pe") or {}
     oc_score = 1 if pcr > 1.1 else -1 if pcr < 0.8 else 0
 
-    points = world_score + oc_score + (2 if price > vw else -2) + (2 if e9 > e21 else -2) + (1 if r >= 54 else -1 if r <= 46 else 0) + (2 if price > swing_high else -2 if price < swing_low else 0) + trend5 + st_trend
+    points = world_score + news_score + oc_score + (2 if price > vw else -2) + (2 if e9 > e21 else -2) + (1 if r >= 54 else -1 if r <= 46 else 0) + (2 if price > swing_high else -2 if price < swing_low else 0) + trend5 + st_trend
 
     lock = st.session_state.lock
     if lock and lock["name"] == name:
@@ -152,13 +201,13 @@ try:
         elif ("CALL" in signal and price <= sl) or ("PUT" in signal and price >= sl):
             signal, color = "SL HIT - EXIT", "#616161"
     else:
-        if market_open_for_entry and not_extended and points >= 3 and price > swing_high and e9 > e21 and 50 < r < 72 and big_candle:
+        if market_open_for_entry and news_score > -2 and not_extended and points >= 3 and price > swing_high and e9 > e21 and 50 < r < 72 and big_candle:
             signal, color, entry = "CONFIRM CALL - ENTRY", "#00c853", price
             sl = max(swing_low, entry - t1)
             target1, target2 = entry + t1, entry + t2
             st.session_state.lock = {"name": name, "signal": signal, "color": color, "entry": entry, "sl": sl, "target1": target1, "target2": target2}
             st.session_state.history.append(f"{name} CALL Entry {entry:,.0f} Target1 {target1:,.0f} SL {sl:,.0f}")
-        elif market_open_for_entry and not_extended and points <= -3 and price < swing_low and e9 < e21 and 28 < r < 50 and big_candle:
+        elif market_open_for_entry and news_score < 2 and not_extended and points <= -3 and price < swing_low and e9 < e21 and 28 < r < 50 and big_candle:
             signal, color, entry = "CONFIRM PUT - ENTRY", "#d50000", price
             sl = min(swing_high, entry + t1)
             target1, target2 = entry - t1, entry - t2
@@ -185,7 +234,7 @@ try:
     html = f"""
     <div style="background:{color};color:white;text-align:center;padding:16px;border-radius:14px">
       <div style="font-size:32px;font-weight:900">{signal}</div>
-      <div style="font-size:16px">Score: {points:+d} | World: {world_score:+d} | 5Min: {'UP' if trend5 == 1 else 'DOWN'} | SuperTrend: {'UP' if st_trend == 1 else 'DOWN'} | SAHI LIVE</div>
+      <div style="font-size:16px">Score: {points:+d} | World: {world_score:+d} | News: {news_score:+d} | 5Min: {'UP' if trend5 == 1 else 'DOWN'} | SuperTrend: {'UP' if st_trend == 1 else 'DOWN'} | SAHI LIVE</div>
     </div>
     <h1 style="text-align:center;margin:8px">{name} {price:,.2f}</h1>
     <p style="text-align:center;font-size:16px">RSI {r:.1f} | EMA9 {e9:,.0f} | EMA21 {e21:,.0f} | VWAP {vw:,.0f}</p>
