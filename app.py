@@ -96,6 +96,8 @@ try:
     df5 = candles(api, iid, "5m")
     ltp_data = api.get_ltp(iid)["data"][str(iid)]
     price = float(ltp_data["last_trade_price"]) / 100
+    last_time = df["time"].iloc[-1]
+    market_open_for_entry = (last_time.hour * 60 + last_time.minute) < (15 * 60 + 10)
 
     close = df["Close"]
     ema9 = close.ewm(span=9).mean()
@@ -119,17 +121,19 @@ try:
     swing_low = float(df["Low"].iloc[-6:-1].min())
     candle_body = abs(float(df["Close"].iloc[-1]) - float(df["Open"].iloc[-1]))
     big_candle = candle_body > atr * 0.5
+    not_extended = abs(price - e21) < atr * 4
     scale = 3 if name == "SENSEX" else 0.15 if name == "ULTRATECH" else 1
     t1 = max(round(atr * 3), round(20 * scale))
     t2 = max(round(atr * 6), round(40 * scale))
 
     chain = api.get_option_chain(iid)
     strikes = chain.get("strikes", [])
-    ce_oi = sum((s.get("ce") or {}).get("open_interest", 0) or 0 for s in strikes)
-    pe_oi = sum((s.get("pe") or {}).get("open_interest", 0) or 0 for s in strikes)
+    near = [s for s in strikes if abs(s["strike"] / 100 - price) <= info["step"] * 10] or strikes
+    ce_oi = sum((s.get("ce") or {}).get("open_interest", 0) or 0 for s in near)
+    pe_oi = sum((s.get("pe") or {}).get("open_interest", 0) or 0 for s in near)
     pcr = pe_oi / ce_oi if ce_oi else 0
-    res_row = max(strikes, key=lambda s: (s.get("ce") or {}).get("open_interest", 0) or 0)
-    sup_row = max(strikes, key=lambda s: (s.get("pe") or {}).get("open_interest", 0) or 0)
+    res_row = max(near, key=lambda s: (s.get("ce") or {}).get("open_interest", 0) or 0)
+    sup_row = max(near, key=lambda s: (s.get("pe") or {}).get("open_interest", 0) or 0)
     resistance = res_row["strike"] / 100
     support = sup_row["strike"] / 100
     atm_row = min(strikes, key=lambda s: abs(s["strike"] / 100 - price))
@@ -148,21 +152,25 @@ try:
         elif ("CALL" in signal and price <= sl) or ("PUT" in signal and price >= sl):
             signal, color = "SL HIT - EXIT", "#616161"
     else:
-        if price > swing_high and e9 > e21 and r > 50 and big_candle:
-            signal, color, entry, sl = "CONFIRM CALL - ENTRY", "#00c853", price, swing_low
+        if market_open_for_entry and not_extended and points >= 3 and price > swing_high and e9 > e21 and 50 < r < 72 and big_candle:
+            signal, color, entry = "CONFIRM CALL - ENTRY", "#00c853", price
+            sl = max(swing_low, entry - t1)
             target1, target2 = entry + t1, entry + t2
             st.session_state.lock = {"name": name, "signal": signal, "color": color, "entry": entry, "sl": sl, "target1": target1, "target2": target2}
             st.session_state.history.append(f"{name} CALL Entry {entry:,.0f} Target1 {target1:,.0f} SL {sl:,.0f}")
-        elif price < swing_low and e9 < e21 and r < 50 and big_candle:
-            signal, color, entry, sl = "CONFIRM PUT - ENTRY", "#d50000", price, swing_high
+        elif market_open_for_entry and not_extended and points <= -3 and price < swing_low and e9 < e21 and 28 < r < 50 and big_candle:
+            signal, color, entry = "CONFIRM PUT - ENTRY", "#d50000", price
+            sl = min(swing_high, entry + t1)
             target1, target2 = entry - t1, entry - t2
             st.session_state.lock = {"name": name, "signal": signal, "color": color, "entry": entry, "sl": sl, "target1": target1, "target2": target2}
             st.session_state.history.append(f"{name} PUT Entry {entry:,.0f} Target1 {target1:,.0f} SL {sl:,.0f}")
+        elif not market_open_for_entry:
+            signal, color, entry, sl, target1, target2 = "WAIT - Market Band Hone Wala Hai", "#616161", None, None, None, None
         elif points >= 3:
-            signal, color, entry, sl = "CALL - Taiyaar Raho", "#2e7d32", swing_high, swing_low
+            signal, color, entry, sl = "CALL - Taiyaar Raho", "#2e7d32", swing_high, max(swing_low, swing_high - t1)
             target1, target2 = entry + t1, entry + t2
         elif points <= -3:
-            signal, color, entry, sl = "PUT - Taiyaar Raho", "#b71c1c", swing_low, swing_high
+            signal, color, entry, sl = "PUT - Taiyaar Raho", "#b71c1c", swing_low, min(swing_high, swing_low + t1)
             target1, target2 = entry - t1, entry - t2
         else:
             signal, color, entry, sl, target1, target2 = "WAIT - No Trade Zone", "#f9a825", None, None, None, None
@@ -189,7 +197,7 @@ try:
       <div style="background:#004d40;color:white;text-align:center;padding:12px;border-radius:12px">TARGET 2<div style="font-size:30px;font-weight:900">{fmt(target2)}</div></div>
     </div>"""
     st.markdown(html, unsafe_allow_html=True)
-    st.caption("Last candle: " + str(df["time"].iloc[-1]))
+    st.caption("Last candle: " + str(last_time))
     st.write("World: " + " | ".join([f"{k} {v:+.2f}%" for k, v in world.items()]))
 
     st.subheader("Live Chart - SAHI Candle")
@@ -199,11 +207,15 @@ try:
     fig.add_trace(go.Scatter(x=chart_df["time"], y=chart_df["EMA9"], name="EMA9", line=dict(color="orange", width=1)))
     fig.add_trace(go.Scatter(x=chart_df["time"], y=chart_df["EMA21"], name="EMA21", line=dict(color="cyan", width=1)))
     fig.add_trace(go.Scatter(x=chart_df["time"], y=chart_df["VWAP"], name="VWAP", line=dict(color="magenta", width=1)))
-    fig.add_hline(y=support, line_color="green", annotation_text=f"Support {support:,.0f}")
-    fig.add_hline(y=resistance, line_color="red", annotation_text=f"Resistance {resistance:,.0f}")
+    if abs(support - price) <= info["step"] * 6:
+        fig.add_hline(y=support, line_color="green", annotation_text=f"Support {support:,.0f}")
+    if abs(resistance - price) <= info["step"] * 6:
+        fig.add_hline(y=resistance, line_color="red", annotation_text=f"Resistance {resistance:,.0f}")
+    y_min = float(chart_df["Low"].min()) - atr * 2
+    y_max = float(chart_df["High"].max()) + atr * 2
     fig.update_layout(height=520, template="plotly_dark", xaxis_rangeslider_visible=False, dragmode=False, margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h"))
     fig.update_xaxes(fixedrange=True)
-    fig.update_yaxes(fixedrange=True, side="right")
+    fig.update_yaxes(fixedrange=True, side="right", range=[y_min, y_max])
     st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": False, "displayModeBar": False})
 
     st.subheader("Option Chain - SAHI Live")
@@ -250,7 +262,11 @@ try:
     st.write("[GIFT NIFTY yahan dekho](https://www.moneycontrol.com/indian-indices/gift-nifty-47.html)")
 
     st.subheader("Signal History")
-    st.write(st.session_state.history if st.session_state.history else "Abhi koi CONFIRM signal nahi aaya")
+    if st.session_state.history:
+        for h in st.session_state.history:
+            st.write(h)
+    else:
+        st.write("Abhi koi CONFIRM signal nahi aaya")
 
 except Exception as e:
     st.error("SAHI data abhi nahi aa raha. Key aaj approve hai ya nahi, SAHI API Dashboard me check karo.")
