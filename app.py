@@ -1,9 +1,30 @@
 import streamlit as st
-import time
+import pandas as pd
+import streamlit.components.v1 as components
+import time, requests
+from datetime import datetime, timezone, timedelta
 from sahiapi import SahiAPI
+import yfinance as yf
 
-st.set_page_config(page_title="SAHI Test 3", layout="wide")
-st.title("SAHI Live Test")
+st.set_page_config(page_title="NIFTY AI PRO", layout="wide")
+st.markdown("<h2 style='text-align:center'>NIFTY AI PRO</h2>", unsafe_allow_html=True)
+
+SYMBOLS = {
+    "NIFTY 50": {"id": 10854, "tv": "【entity-NSE¦canonical_name=NSE】:NIFTY", "step": 50},
+    "SENSEX": {"id": 736320, "tv": "【entity-BSE¦canonical_name=BSE】:SENSEX", "step": 100},
+    "ULTRATECH": {"id": 11537, "tv": "【entity-NSE¦canonical_name=NSE】:ULTRACEMCO", "step": 20},
+}
+name = st.selectbox("Select Karo", list(SYMBOLS.keys()))
+auto = st.checkbox("Auto Refresh har 60 second", value=True)
+info = SYMBOLS[name]
+iid = info["id"]
+
+if "lock" not in st.session_state:
+    st.session_state.lock = None
+if "history" not in st.session_state:
+    st.session_state.history = []
+if st.button("Signal Lock Reset Karo"):
+    st.session_state.lock = None
 
 @st.cache_resource
 def connect():
@@ -13,55 +34,213 @@ def connect():
         scopes=[SahiAPI.SCOPE_MARKETDATA_READ]
     )
 
+def candles(api, instrument_id, size):
+    now_ms = int(time.time() * 1000)
+    data = api.get_candles(instrument_id, size, now_ms - 4*24*60*60*1000, now_ms, include_partial=True)
+    rows = data.get("candles", [])
+    df = pd.DataFrame(rows, columns=["ts", "Open", "High", "Low", "Close", "Volume"])
+    df["time"] = pd.to_datetime(df["ts"], unit="ms", utc=True).dt.tz_convert("Asia/Kolkata")
+    for c in ["Open", "High", "Low", "Close"]:
+        df[c] = df[c] / 100
+    today = df["time"].dt.date.max()
+    return df[df["time"].dt.date == today].reset_index(drop=True)
+
+def supertrend(df):
+    hl2 = (df["High"] + df["Low"]) / 2
+    tr = pd.concat([df["High"]-df["Low"], (df["High"]-df["Close"].shift()).abs(), (df["Low"]-df["Close"].shift()).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1/10, adjust=False).mean()
+    upper = hl2 + 3 * atr
+    lower = hl2 - 3 * atr
+    trend = [1]
+    for i in range(1, len(df)):
+        if df["Close"].iloc[i] > upper.iloc[i-1]:
+            trend.append(1)
+        elif df["Close"].iloc[i] < lower.iloc[i-1]:
+            trend.append(-1)
+        else:
+            trend.append(trend[-1])
+    return trend[-1]
+
+@st.cache_data(ttl=120)
+def world_market():
+    items = {"Dow":"^DJI","Nas":"^IXIC","SP":"^GSPC","Nik":"^N225","Hang":"^HSI","Vix":"^INDIAVIX","Crude":"CL=F","Dollar":"INR=X"}
+    result = {}
+    for label, sym in items.items():
+        try:
+            d = yf.download(sym, period="2d", interval="5m", progress=False)
+            if isinstance(d.columns, pd.MultiIndex):
+                d.columns = d.columns.get_level_values(0)
+            d = d.dropna()
+            result[label] = (float(d["Close"].iloc[-1]) / float(d["Close"].iloc[0]) - 1) * 100
+        except Exception:
+            result[label] = 0
+    return result
+
+@st.cache_data(ttl=900)
+def fii_dii():
+    try:
+        h = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+        s = requests.Session()
+        s.get("https://www.nseindia.com", headers=h, timeout=5)
+        data = s.get("https://www.nseindia.com/api/fiidiiTradeReact", headers=h, timeout=5).json()
+        return [(x.get("category"), float(x.get("netValue", 0))) for x in data]
+    except Exception:
+        return []
+
+world = world_market()
+world_score = sum((-1 if v > 0.2 else 1 if v < -0.2 else 0) if k in ["Vix", "Dollar", "Crude"] else (1 if v > 0.1 else -1 if v < -0.1 else 0) for k, v in world.items())
+
 try:
     api = connect()
-    st.success("SAHI CONNECT HO GAYA")
-    rows = api.get_instruments()
+    df = candles(api, iid, "1m")
+    df5 = candles(api, iid, "5m")
+    ltp_data = api.get_ltp(iid)["data"][str(iid)]
+    price = float(ltp_data["last_trade_price"]) / 100
 
-    nifty = [r for r in rows if str(r.get("company_name", "")).strip().lower() in ["nifty 50", "nifty", "nifty50"]]
-    st.subheader("Exact NIFTY")
-    for r in nifty:
-        st.write(f"id={r.get('id')} | name={r.get('company_name')} | segment={r.get('segment')} | type={r.get('instrument_type')}")
-    if not nifty:
-        st.write("Exact naam nahi mila, ye wale dekho:")
-        for r in rows:
-            name = str(r.get("company_name", ""))
-            if r.get("instrument_type") == "IDX" and name.lower().startswith("nifty") and len(name) < 12:
-                st.write(f"id={r.get('id')} | name={name} | segment={r.get('segment')}")
+    close = df["Close"]
+    ema9 = close.ewm(span=9).mean()
+    ema21 = close.ewm(span=21).mean()
+    trend5 = 1 if float(df5["Close"].ewm(span=9).mean().iloc[-1]) > float(df5["Close"].ewm(span=21).mean().iloc[-1]) else -1
+    delta = close.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+    loss = -delta.clip(upper=0).ewm(alpha=1/14, adjust=False).mean()
+    rsi = 100 - (100 / (1 + gain / loss))
+    typical = (df["High"] + df["Low"] + df["Close"]) / 3
+    vwap = (typical * df["Volume"]).cumsum() / df["Volume"].cumsum() if df["Volume"].sum() > 0 else typical.expanding().mean()
+    tr = pd.concat([df["High"]-df["Low"], (df["High"]-close.shift()).abs(), (df["Low"]-close.shift()).abs()], axis=1).max(axis=1)
+    atr = float(tr.rolling(14).mean().iloc[-1])
+    r = float(rsi.iloc[-1])
+    e9, e21, vw = float(ema9.iloc[-1]), float(ema21.iloc[-1]), float(vwap.iloc[-1])
+    st_trend = supertrend(df)
+    swing_high = float(df["High"].iloc[-6:-1].max())
+    swing_low = float(df["Low"].iloc[-6:-1].min())
+    candle_body = abs(float(df["Close"].iloc[-1]) - float(df["Open"].iloc[-1]))
+    big_candle = candle_body > atr * 0.5
+    scale = 3 if name == "SENSEX" else 0.15 if name == "ULTRATECH" else 1
+    t1 = max(round(atr * 3), round(20 * scale))
+    t2 = max(round(atr * 6), round(40 * scale))
 
-    ids = {}
-    if nifty:
-        ids["NIFTY"] = int(nifty[0]["id"])
-    ids["SENSEX"] = 736320
-    ids["ULTRATECH"] = 11537
+    chain = api.get_option_chain(iid)
+    strikes = chain.get("strikes", [])
+    ce_oi = sum((s.get("ce") or {}).get("open_interest", 0) or 0 for s in strikes)
+    pe_oi = sum((s.get("pe") or {}).get("open_interest", 0) or 0 for s in strikes)
+    pcr = pe_oi / ce_oi if ce_oi else 0
+    res_row = max(strikes, key=lambda s: (s.get("ce") or {}).get("open_interest", 0) or 0)
+    sup_row = max(strikes, key=lambda s: (s.get("pe") or {}).get("open_interest", 0) or 0)
+    resistance = res_row["strike"] / 100
+    support = sup_row["strike"] / 100
+    atm_row = min(strikes, key=lambda s: abs(s["strike"] / 100 - price))
+    atm = atm_row["strike"] / 100
+    ce = atm_row.get("ce") or {}
+    pe = atm_row.get("pe") or {}
+    oc_score = 1 if pcr > 1.1 else -1 if pcr < 0.8 else 0
 
-    st.subheader("Live Price LTP")
-    ltp = api.get_ltp(list(ids.values()))
-    st.write(ltp)
+    points = world_score + oc_score + (2 if price > vw else -2) + (2 if e9 > e21 else -2) + (1 if r >= 54 else -1 if r <= 46 else 0) + (2 if price > swing_high else -2 if price < swing_low else 0) + trend5 + st_trend
 
-    st.subheader("1 Minute Candle Test")
-    now_ms = int(time.time() * 1000)
-    for label, iid in ids.items():
-        data = api.get_candles(iid, "1m", now_ms - 24*60*60*1000, now_ms, include_partial=True)
-        candles = data.get("candles", [])
-        st.write(label, "candles:", len(candles))
-        if candles:
-            st.write("Last candle:", candles[-1])
+    lock = st.session_state.lock
+    if lock and lock["name"] == name:
+        signal, color, entry, sl, target1, target2 = lock["signal"], lock["color"], lock["entry"], lock["sl"], lock["target1"], lock["target2"]
+        if ("CALL" in signal and price >= target1) or ("PUT" in signal and price <= target1):
+            signal, color = "TARGET 1 HIT - EXIT", "#00c853"
+        elif ("CALL" in signal and price <= sl) or ("PUT" in signal and price >= sl):
+            signal, color = "SL HIT - EXIT", "#616161"
+    else:
+        if price > swing_high and e9 > e21 and r > 50 and big_candle:
+            signal, color, entry, sl = "CONFIRM CALL - ENTRY", "#00c853", price, swing_low
+            target1, target2 = entry + t1, entry + t2
+            st.session_state.lock = {"name": name, "signal": signal, "color": color, "entry": entry, "sl": sl, "target1": target1, "target2": target2}
+            st.session_state.history.append(f"{name} CALL Entry {entry:,.0f} Target1 {target1:,.0f} SL {sl:,.0f}")
+        elif price < swing_low and e9 < e21 and r < 50 and big_candle:
+            signal, color, entry, sl = "CONFIRM PUT - ENTRY", "#d50000", price, swing_high
+            target1, target2 = entry - t1, entry - t2
+            st.session_state.lock = {"name": name, "signal": signal, "color": color, "entry": entry, "sl": sl, "target1": target1, "target2": target2}
+            st.session_state.history.append(f"{name} PUT Entry {entry:,.0f} Target1 {target1:,.0f} SL {sl:,.0f}")
+        elif points >= 1:
+            signal, color, entry, sl = "CALL - Taiyaar Raho", "#2e7d32", swing_high, swing_low
+            target1, target2 = entry + t1, entry + t2
+        elif points <= -1:
+            signal, color, entry, sl = "PUT - Taiyaar Raho", "#b71c1c", swing_low, swing_high
+            target1, target2 = entry - t1, entry - t2
+        else:
+            signal, color, entry, sl, target1, target2 = "WAIT", "#f9a825", price, price, price, price
 
-    st.subheader("Option Chain Test")
-    for label, iid in ids.items():
-        try:
-            chain = api.get_option_chain(iid)
-            strikes = chain.get("strikes", [])
-            st.write(label, "| expiry:", chain.get("expiry"), "| last_price:", chain.get("last_price"), "| strikes:", len(strikes))
-            if strikes:
-                mid = strikes[len(strikes)//2]
-                st.write("Beech wala strike sample:")
-                st.write(mid)
-        except Exception as e:
-            st.write(label, "Option Chain error:", type(e).__name__, str(e))
+    if "CONFIRM" in signal:
+        components.html("<script>new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg').play()</script>", height=0)
+
+    pullback = "Pullback BUY zone EMA21 ke paas" if e9 > e21 and abs(price - e21) < atr else "Pullback SELL zone EMA21 ke paas" if e9 < e21 and abs(price - e21) < atr else "Pullback nahi hai"
+    html = f"""
+    <div style="background:{color};color:white;text-align:center;padding:16px;border-radius:14px">
+      <div style="font-size:32px;font-weight:900">{signal}</div>
+      <div style="font-size:16px">Score: {points:+d} | World: {world_score:+d} | 5Min: {'UP' if trend5 == 1 else 'DOWN'} | SuperTrend: {'UP' if st_trend == 1 else 'DOWN'} | SAHI LIVE</div>
+    </div>
+    <h1 style="text-align:center;margin:8px">{name} {price:,.2f}</h1>
+    <p style="text-align:center;font-size:16px">RSI {r:.1f} | EMA9 {e9:,.0f} | EMA21 {e21:,.0f} | VWAP {vw:,.0f}</p>
+    <p style="text-align:center">{pullback}</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <div style="background:#263238;color:white;text-align:center;padding:12px;border-radius:12px">ENTRY<div style="font-size:30px;font-weight:900">{entry:,.0f}</div></div>
+      <div style="background:#4e342e;color:white;text-align:center;padding:12px;border-radius:12px">SL / EXIT<div style="font-size:30px;font-weight:900">{sl:,.0f}</div></div>
+      <div style="background:#1b5e20;color:white;text-align:center;padding:12px;border-radius:12px">TARGET 1<div style="font-size:30px;font-weight:900">{target1:,.0f}</div></div>
+      <div style="background:#004d40;color:white;text-align:center;padding:12px;border-radius:12px">TARGET 2<div style="font-size:30px;font-weight:900">{target2:,.0f}</div></div>
+    </div>"""
+    st.markdown(html, unsafe_allow_html=True)
+    st.caption("Last candle: " + str(df["time"].iloc[-1]))
+    st.write("World: " + " | ".join([f"{k} {v:+.2f}%" for k, v in world.items()]))
+
+    st.subheader("Option Chain - SAHI Live")
+    st.write(f"Expiry: **{chain.get('expiry')}** | PCR: **{pcr:.2f}** | Support: **{support:,.0f}** | Resistance: **{resistance:,.0f}**")
+    st.write(f"ATM Strike: **{atm:,.0f}**")
+    col1, col2 = st.columns(2)
+    with col1:
+        g = ce.get("greeks") or {}
+        st.success(f"CE Premium: {(ce.get('last_trade_price') or 0)/100:,.2f}")
+        st.write(f"Delta: {g.get('delta', 0):.2f} | Theta: {g.get('theta', 0):.2f}")
+        st.write(f"OI: {ce.get('open_interest', 0):,} | Volume: {ce.get('volume_today', 0):,}")
+    with col2:
+        g = pe.get("greeks") or {}
+        st.error(f"PE Premium: {(pe.get('last_trade_price') or 0)/100:,.2f}")
+        st.write(f"Delta: {g.get('delta', 0):.2f} | Theta: {g.get('theta', 0):.2f}")
+        st.write(f"OI: {pe.get('open_interest', 0):,} | Volume: {pe.get('volume_today', 0):,}")
+
+    st.subheader("Zero Hero Scanner")
+    zh = []
+    for s in strikes:
+        strike = s["strike"] / 100
+        for side in ["ce", "pe"]:
+            leg = s.get(side) or {}
+            prem = (leg.get("last_trade_price") or 0) / 100
+            if 3 <= prem <= 30 and abs(strike - price) <= info["step"] * 6:
+                zh.append((prem, strike, side.upper(), (leg.get("greeks") or {}).get("delta", 0)))
+    zh = sorted(zh)[:6]
+    if zh:
+        for prem, strike, side, dlt in zh:
+            st.write(f"**{strike:,.0f} {side}** | Premium: {prem:,.2f} | Delta: {dlt:.2f}")
+    else:
+        st.write("Abhi sasta Zero Hero option nahi hai")
+
+    st.subheader("FII / DII")
+    fd = fii_dii()
+    if fd:
+        for cat, val in fd:
+            bg = "#1b5e20" if val >= 0 else "#b71c1c"
+            st.markdown(f"<div style='background:{bg};color:white;text-align:center;padding:10px;border-radius:10px;margin:4px'><b>{cat}</b><div style='font-size:26px;font-weight:900'>{val:+,.2f} crore</div></div>", unsafe_allow_html=True)
+    else:
+        st.write("FII/DII data abhi nahi aaya, shaam ko update hota hai.")
+    st.write("[GIFT NIFTY yahan dekho](https://www.moneycontrol.com/indian-indices/gift-nifty-47.html)")
+
+    st.subheader("Signal History")
+    st.write(st.session_state.history if st.session_state.history else "Abhi koi CONFIRM signal nahi aaya")
 
 except Exception as e:
-    st.error("Error aaya")
+    st.error("SAHI data abhi nahi aa raha. Key aaj approve hai ya nahi, SAHI API Dashboard me check karo.")
     st.write(type(e).__name__)
     st.write(str(e))
+
+st.subheader("Professional Chart")
+tv_html = f"""<div style="height:560px;width:100%"><div id="tv_chart" style="height:100%;width:100%"></div><script src="https://s3.tradingview.com/tv.js"></script><script>new TradingView.widget({{"autosize":true,"symbol":"{info['tv']}","interval":"1","timezone":"Asia/Kolkata","theme":"dark","style":"1","locale":"en","backgroundColor":"#131722","gridColor":"#2a2e39","allow_symbol_change":true,"studies":["STD;EMA","STD;VWAP","STD;RSI"],"container_id":"tv_chart"}});</script></div>"""
+components.html(tv_html, height=580)
+if st.button("Refresh Karo"):
+    st.cache_data.clear()
+    st.rerun()
+if auto:
+    time.sleep(60)
+    st.rerun()
