@@ -2,7 +2,6 @@ import streamlit as st
 import pandas as pd
 import streamlit.components.v1 as components
 import time, requests
-from datetime import datetime, timezone, timedelta
 from sahiapi import SahiAPI
 import yfinance as yf
 
@@ -10,9 +9,9 @@ st.set_page_config(page_title="NIFTY AI PRO", layout="wide")
 st.markdown("<h2 style='text-align:center'>NIFTY AI PRO</h2>", unsafe_allow_html=True)
 
 SYMBOLS = {
-    "NIFTY 50": {"id": 10854, "tv": "【entity-NSE¦canonical_name=NSE】:NIFTY", "step": 50},
-    "SENSEX": {"id": 736320, "tv": "【entity-BSE¦canonical_name=BSE】:SENSEX", "step": 100},
-    "ULTRATECH": {"id": 11537, "tv": "【entity-NSE¦canonical_name=NSE】:ULTRACEMCO", "step": 20},
+    "NIFTY 50": {"id": 10854, "tv": "NSE" + chr(58) + "NIFTY", "step": 50},
+    "SENSEX": {"id": 736320, "tv": "BSE" + chr(58) + "SENSEX", "step": 100},
+    "ULTRATECH": {"id": 11537, "tv": "NSE" + chr(58) + "ULTRACEMCO", "step": 20},
 }
 name = st.selectbox("Select Karo", list(SYMBOLS.keys()))
 auto = st.checkbox("Auto Refresh har 60 second", value=True)
@@ -155,14 +154,14 @@ try:
             target1, target2 = entry - t1, entry - t2
             st.session_state.lock = {"name": name, "signal": signal, "color": color, "entry": entry, "sl": sl, "target1": target1, "target2": target2}
             st.session_state.history.append(f"{name} PUT Entry {entry:,.0f} Target1 {target1:,.0f} SL {sl:,.0f}")
-        elif points >= 1:
+        elif points >= 3:
             signal, color, entry, sl = "CALL - Taiyaar Raho", "#2e7d32", swing_high, swing_low
             target1, target2 = entry + t1, entry + t2
-        elif points <= -1:
+        elif points <= -3:
             signal, color, entry, sl = "PUT - Taiyaar Raho", "#b71c1c", swing_low, swing_high
             target1, target2 = entry - t1, entry - t2
         else:
-            signal, color, entry, sl, target1, target2 = "WAIT", "#f9a825", price, price, price, price
+            signal, color, entry, sl, target1, target2 = "WAIT - No Trade Zone", "#f9a825", price, price, price, price
 
     if "CONFIRM" in signal:
         components.html("<script>new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg').play()</script>", height=0)
@@ -208,14 +207,16 @@ try:
         for side in ["ce", "pe"]:
             leg = s.get(side) or {}
             prem = (leg.get("last_trade_price") or 0) / 100
-            if 3 <= prem <= 30 and abs(strike - price) <= info["step"] * 6:
+            dlt = abs((leg.get("greeks") or {}).get("delta", 0))
+            otm = (side == "ce" and strike > price) or (side == "pe" and strike < price)
+            if otm and 3 <= prem <= 30 and 0.05 <= dlt <= 0.35 and abs(strike - price) <= info["step"] * 6:
                 zh.append((prem, strike, side.upper(), (leg.get("greeks") or {}).get("delta", 0)))
     zh = sorted(zh)[:6]
     if zh:
         for prem, strike, side, dlt in zh:
             st.write(f"**{strike:,.0f} {side}** | Premium: {prem:,.2f} | Delta: {dlt:.2f}")
     else:
-        st.write("Abhi sasta Zero Hero option nahi hai")
+        st.write("Abhi sahi Zero Hero option nahi hai")
 
     st.subheader("FII / DII")
     fd = fii_dii()
