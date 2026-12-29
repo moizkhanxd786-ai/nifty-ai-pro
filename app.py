@@ -1,8 +1,9 @@
 import streamlit as st
 from sahiapi import SahiAPI
+from collections import Counter
 
-st.set_page_config(page_title="SAHI Test", layout="wide")
-st.title("SAHI Connection Test")
+st.set_page_config(page_title="SAHI Test 2", layout="wide")
+st.title("SAHI Index Test")
 
 @st.cache_resource
 def connect():
@@ -15,30 +16,40 @@ def connect():
 try:
     api = connect()
     st.success("SAHI CONNECT HO GAYA")
-    st.write("Access:", list(api.scopes))
+    rows = api.get_instruments()
 
-    with st.spinner("NIFTY, SENSEX, ULTRATECH dhoondh raha hu..."):
-        rows = api.get_instruments()
+    st.subheader("Instrument Types")
+    st.write(Counter([str(r.get("instrument_type")) for r in rows]).most_common(20))
 
     def show(title, matches):
         st.subheader(title)
-        if matches:
-            for r in matches[:10]:
-                st.write({
-                    "id": r.get("id"),
-                    "symbol": r.get("symbol"),
-                    "company_name": r.get("company_name"),
-                    "segment": r.get("segment"),
-                    "instrument_type": r.get("instrument_type"),
-                })
-        else:
+        for r in matches[:15]:
+            st.write({
+                "id": r.get("id"),
+                "symbol": r.get("symbol"),
+                "company_name": r.get("company_name"),
+                "segment": r.get("segment"),
+                "instrument_type": r.get("instrument_type"),
+            })
+        if not matches:
             st.write("Nahi mila")
 
-    show("NIFTY", [r for r in rows if "NIFTY" in str(r.get("company_name", "")).upper() and "BANK" not in str(r.get("company_name", "")).upper()])
-    show("SENSEX", [r for r in rows if "SENSEX" in str(r.get("company_name", "")).upper()])
-    show("ULTRATECH", [r for r in rows if str(r.get("symbol", "")).upper() == "ULTRACEMCO"])
+    show("NIFTY Index", [
+        r for r in rows
+        if "NIFTY" in str(r.get("company_name", "")).upper()
+        and str(r.get("instrument_type", "")).upper() not in ["ETF", "STK", "CE", "PE", "FUT"]
+    ])
+    show("SENSEX Index", [
+        r for r in rows
+        if "SENSEX" in str(r.get("company_name", "")).upper()
+        and str(r.get("instrument_type", "")).upper() not in ["ETF", "STK", "CE", "PE", "FUT"]
+    ])
+    show("Symbol NIFTY / SENSEX", [
+        r for r in rows
+        if str(r.get("symbol", "")).upper() in ["NIFTY", "SENSEX", "NIFTY 50", "BSE SENSEX"]
+    ])
 
 except Exception as e:
-    st.error("SAHI connect nahi hua")
+    st.error("Error aaya")
     st.write(type(e).__name__)
     st.write(str(e))
