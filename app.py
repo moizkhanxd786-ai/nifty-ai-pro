@@ -4,14 +4,15 @@ import streamlit.components.v1 as components
 import time, requests
 from sahiapi import SahiAPI
 import yfinance as yf
+import plotly.graph_objects as go
 
 st.set_page_config(page_title="NIFTY AI PRO", layout="wide")
 st.markdown("<h2 style='text-align:center'>NIFTY AI PRO</h2>", unsafe_allow_html=True)
 
 SYMBOLS = {
-    "NIFTY 50": {"id": 10854, "tv": "NSE" + chr(58) + "NIFTY", "step": 50},
-    "SENSEX": {"id": 736320, "tv": "BSE" + chr(58) + "SENSEX", "step": 100},
-    "ULTRATECH": {"id": 11537, "tv": "NSE" + chr(58) + "ULTRACEMCO", "step": 20},
+    "NIFTY 50": {"id": 10854, "step": 50},
+    "SENSEX": {"id": 736320, "step": 100},
+    "ULTRATECH": {"id": 11537, "step": 20},
 }
 name = st.selectbox("Select Karo", list(SYMBOLS.keys()))
 auto = st.checkbox("Auto Refresh har 60 second", value=True)
@@ -99,6 +100,8 @@ try:
     close = df["Close"]
     ema9 = close.ewm(span=9).mean()
     ema21 = close.ewm(span=21).mean()
+    df["EMA9"] = ema9
+    df["EMA21"] = ema21
     trend5 = 1 if float(df5["Close"].ewm(span=9).mean().iloc[-1]) > float(df5["Close"].ewm(span=21).mean().iloc[-1]) else -1
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
@@ -106,6 +109,7 @@ try:
     rsi = 100 - (100 / (1 + gain / loss))
     typical = (df["High"] + df["Low"] + df["Close"]) / 3
     vwap = (typical * df["Volume"]).cumsum() / df["Volume"].cumsum() if df["Volume"].sum() > 0 else typical.expanding().mean()
+    df["VWAP"] = vwap
     tr = pd.concat([df["High"]-df["Low"], (df["High"]-close.shift()).abs(), (df["Low"]-close.shift()).abs()], axis=1).max(axis=1)
     atr = float(tr.rolling(14).mean().iloc[-1])
     r = float(rsi.iloc[-1])
@@ -161,10 +165,13 @@ try:
             signal, color, entry, sl = "PUT - Taiyaar Raho", "#b71c1c", swing_low, swing_high
             target1, target2 = entry - t1, entry - t2
         else:
-            signal, color, entry, sl, target1, target2 = "WAIT - No Trade Zone", "#f9a825", price, price, price, price
+            signal, color, entry, sl, target1, target2 = "WAIT - No Trade Zone", "#f9a825", None, None, None, None
 
     if "CONFIRM" in signal:
         components.html("<script>new Audio('https://actions.google.com/sounds/v1/alarms/beep_short.ogg').play()</script>", height=0)
+
+    def fmt(x):
+        return "--" if x is None else f"{x:,.0f}"
 
     pullback = "Pullback BUY zone EMA21 ke paas" if e9 > e21 and abs(price - e21) < atr else "Pullback SELL zone EMA21 ke paas" if e9 < e21 and abs(price - e21) < atr else "Pullback nahi hai"
     html = f"""
@@ -176,14 +183,28 @@ try:
     <p style="text-align:center;font-size:16px">RSI {r:.1f} | EMA9 {e9:,.0f} | EMA21 {e21:,.0f} | VWAP {vw:,.0f}</p>
     <p style="text-align:center">{pullback}</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-      <div style="background:#263238;color:white;text-align:center;padding:12px;border-radius:12px">ENTRY<div style="font-size:30px;font-weight:900">{entry:,.0f}</div></div>
-      <div style="background:#4e342e;color:white;text-align:center;padding:12px;border-radius:12px">SL / EXIT<div style="font-size:30px;font-weight:900">{sl:,.0f}</div></div>
-      <div style="background:#1b5e20;color:white;text-align:center;padding:12px;border-radius:12px">TARGET 1<div style="font-size:30px;font-weight:900">{target1:,.0f}</div></div>
-      <div style="background:#004d40;color:white;text-align:center;padding:12px;border-radius:12px">TARGET 2<div style="font-size:30px;font-weight:900">{target2:,.0f}</div></div>
+      <div style="background:#263238;color:white;text-align:center;padding:12px;border-radius:12px">ENTRY<div style="font-size:30px;font-weight:900">{fmt(entry)}</div></div>
+      <div style="background:#4e342e;color:white;text-align:center;padding:12px;border-radius:12px">SL / EXIT<div style="font-size:30px;font-weight:900">{fmt(sl)}</div></div>
+      <div style="background:#1b5e20;color:white;text-align:center;padding:12px;border-radius:12px">TARGET 1<div style="font-size:30px;font-weight:900">{fmt(target1)}</div></div>
+      <div style="background:#004d40;color:white;text-align:center;padding:12px;border-radius:12px">TARGET 2<div style="font-size:30px;font-weight:900">{fmt(target2)}</div></div>
     </div>"""
     st.markdown(html, unsafe_allow_html=True)
     st.caption("Last candle: " + str(df["time"].iloc[-1]))
     st.write("World: " + " | ".join([f"{k} {v:+.2f}%" for k, v in world.items()]))
+
+    st.subheader("Live Chart - SAHI Candle")
+    chart_df = df.tail(120)
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(x=chart_df["time"], open=chart_df["Open"], high=chart_df["High"], low=chart_df["Low"], close=chart_df["Close"], name="Price"))
+    fig.add_trace(go.Scatter(x=chart_df["time"], y=chart_df["EMA9"], name="EMA9", line=dict(color="orange", width=1)))
+    fig.add_trace(go.Scatter(x=chart_df["time"], y=chart_df["EMA21"], name="EMA21", line=dict(color="cyan", width=1)))
+    fig.add_trace(go.Scatter(x=chart_df["time"], y=chart_df["VWAP"], name="VWAP", line=dict(color="magenta", width=1)))
+    fig.add_hline(y=support, line_color="green", annotation_text=f"Support {support:,.0f}")
+    fig.add_hline(y=resistance, line_color="red", annotation_text=f"Resistance {resistance:,.0f}")
+    fig.update_layout(height=520, template="plotly_dark", xaxis_rangeslider_visible=False, dragmode=False, margin=dict(l=10, r=10, t=30, b=10), legend=dict(orientation="h"))
+    fig.update_xaxes(fixedrange=True)
+    fig.update_yaxes(fixedrange=True, side="right")
+    st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": False, "displayModeBar": False})
 
     st.subheader("Option Chain - SAHI Live")
     st.write(f"Expiry: **{chain.get('expiry')}** | PCR: **{pcr:.2f}** | Support: **{support:,.0f}** | Resistance: **{resistance:,.0f}**")
@@ -236,9 +257,6 @@ except Exception as e:
     st.write(type(e).__name__)
     st.write(str(e))
 
-st.subheader("Professional Chart")
-tv_html = f"""<div style="height:560px;width:100%"><div id="tv_chart" style="height:100%;width:100%"></div><script src="https://s3.tradingview.com/tv.js"></script><script>new TradingView.widget({{"autosize":true,"symbol":"{info['tv']}","interval":"1","timezone":"Asia/Kolkata","theme":"dark","style":"1","locale":"en","backgroundColor":"#131722","gridColor":"#2a2e39","allow_symbol_change":true,"studies":["STD;EMA","STD;VWAP","STD;RSI"],"container_id":"tv_chart"}});</script></div>"""
-components.html(tv_html, height=580)
 if st.button("Refresh Karo"):
     st.cache_data.clear()
     st.rerun()
