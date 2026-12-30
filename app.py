@@ -92,11 +92,9 @@ def fii_dii():
 def world_news_score():
     positive = ["rally", "surge", "gain", "gains", "jump", "soar", "record high", "bullish", "rate cut", "ceasefire", "peace deal", "trade deal", "strong growth", "recovery", "boost", "all-time high", "inflation cools", "inflation falls"]
     negative = ["crash", "plunge", "selloff", "sell-off", "bearish", "rate hike", "war", "attack", "missile", "recession", "slump", "tumble", "crisis", "tariff", "sanction", "inflation rises", "inflation surges", "bank collapse", "default"]
-    big_negative = ["war", "attack", "missile", "crash", "bank collapse", "tariff"]
-    big_positive = ["ceasefire", "peace deal", "trade deal", "rate cut"]
     queries = [
         "NIFTY SENSEX stock market India",
-        "US stock market Dow 【entity-Nasdaq¦canonical_name=Nasdaq】 Fed",
+        "US stock market Dow Nasdaq Fed",
         "Europe stock market FTSE 【entity-DAX¦canonical_name=DAX】",
         "Asia market 【entity-Nikkei¦canonical_name=Nikkei】 Hang Seng China",
         "crude oil gold dollar rupee",
@@ -118,16 +116,10 @@ def world_news_score():
                 low = title.lower()
                 total += sum(1 for w in positive if w in low)
                 total -= sum(1 for w in negative if w in low)
-                total -= 2 * sum(1 for w in big_negative if w in low)
-                total += 2 * sum(1 for w in big_positive if w in low)
         except Exception:
             pass
-    if total >= 6:
-        return 2
     if total >= 3:
         return 1
-    if total <= -6:
-        return -2
     if total <= -3:
         return -1
     return 0
@@ -201,13 +193,13 @@ try:
         elif ("CALL" in signal and price <= sl) or ("PUT" in signal and price >= sl):
             signal, color = "SL HIT - EXIT", "#616161"
     else:
-        if market_open_for_entry and news_score > -2 and not_extended and points >= 3 and price > swing_high and e9 > e21 and 50 < r < 72 and big_candle:
+        if market_open_for_entry and price > vw and trend5 == 1 and not_extended and points >= 3 and price > swing_high and e9 > e21 and 50 < r < 72 and big_candle:
             signal, color, entry = "CONFIRM CALL - ENTRY", "#00c853", price
             sl = max(swing_low, entry - t1)
             target1, target2 = entry + t1, entry + t2
             st.session_state.lock = {"name": name, "signal": signal, "color": color, "entry": entry, "sl": sl, "target1": target1, "target2": target2}
             st.session_state.history.append(f"{name} CALL Entry {entry:,.0f} Target1 {target1:,.0f} SL {sl:,.0f}")
-        elif market_open_for_entry and news_score < 2 and not_extended and points <= -3 and price < swing_low and e9 < e21 and 28 < r < 50 and big_candle:
+        elif market_open_for_entry and price < vw and trend5 == -1 and not_extended and points <= -3 and price < swing_low and e9 < e21 and 28 < r < 50 and big_candle:
             signal, color, entry = "CONFIRM PUT - ENTRY", "#d50000", price
             sl = min(swing_high, entry + t1)
             target1, target2 = entry - t1, entry - t2
